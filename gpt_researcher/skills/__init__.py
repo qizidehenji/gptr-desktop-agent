@@ -3,6 +3,7 @@ from .researcher import ResearchConductor
 from .writer import ReportGenerator
 from .browser import BrowserManager
 from .curator import SourceCurator
+from .fact_check import CitationVerifier
 from .image_generator import ImageGenerator
 
 __all__ = [
@@ -11,5 +12,6 @@ __all__ = [
     'ContextManager',
     'BrowserManager',
     'SourceCurator',
+    'CitationVerifier',
     'ImageGenerator',
 ]

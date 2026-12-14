@@ -6,6 +6,7 @@ autonomous research and report generation using LLMs and web search.
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import Callable
 from typing import Any, Optional
@@ -28,6 +29,7 @@ from .skills.browser import BrowserManager
 from .skills.context_manager import ContextManager
 from .skills.curator import SourceCurator
 from .skills.deep_research import DeepResearchSkill
+from .skills.fact_check import CitationVerifier
 from .skills.image_generator import ImageGenerator
 from .skills.researcher import ResearchConductor
 from .skills.writer import ReportGenerator
@@ -212,6 +214,10 @@ class GPTResearcher:
         # Initialize image generator (optional - only if configured)
         self.image_generator: Optional[ImageGenerator] = ImageGenerator(self)
         self.available_images: list = []  # Pre-generated images ready for embedding
+        # Citation verification (fact-check) runs on demand in verify_citations()
+        # or automatically at the end of write_report() when cfg.fact_check is on.
+        self.citation_verifier = CitationVerifier(self)
+        self.fact_check_result: Optional[dict[str, Any]] = None
         self._research_id: str = ""  # Unique ID for this research session
 
         # Handle MCP strategy configuration with backwards compatibility
@@ -522,7 +528,23 @@ class GPTResearcher:
             "report_length": len(report),
             "images_embedded": len(self.available_images) if has_available_images else 0,
         })
+        if report and getattr(self.cfg, "fact_check", False):
+            try:
+                await self.verify_citations(report)
+            except Exception as exc:  # verification must never lose a finished report
+                logging.getLogger(__name__).warning("Citation verification failed: %s", exc)
         return report
+
+    async def verify_citations(self, report_markdown: str) -> Optional[dict[str, Any]]:
+        """Verify the citations of ``report_markdown`` against collected sources.
+
+        Stores and returns the structured result (also available as
+        ``self.fact_check_result``):
+            {"summary": {...}, "claims": [{"id", "claim", "verdict", "citations": [...]}]}
+        """
+        self.fact_check_result = await self.citation_verifier.verify(report_markdown)
+        await self._log_event("research", step="fact_check_completed", details=self.fact_check_result["summary"])
+        return self.fact_check_result
 
     async def write_report_conclusion(self, report_body: str) -> str:
         """Write the conclusion section of the report.

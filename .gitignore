@@ -64,3 +64,12 @@ CURSOR_RULES.md
 
 # Local context filter benchmark inputs (scraped pages)
 /evals/context_filter/runs/
+
+# Local runtime data (SQLite DB created by the storage layer)
+data/
+
+# Tauri desktop client build artifacts
+client/node_modules/
+client/dist/
+client/src-tauri/target/
+client/src-tauri/gen/

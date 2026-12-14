@@ -50,3 +50,8 @@ class BaseConfig(TypedDict):
     IMAGE_GENERATION_ENABLED: bool
     IMAGE_GENERATION_STYLE: str  # Image style: "dark", "light", or "auto"
     IMAGE_GENERATION_PROVIDER: str  # Image provider: "google" or "modelslab"
+    # Citation verification (fact-check)
+    FACT_CHECK: bool
+    FACT_CHECK_MAX_CLAIMS: int
+    FACT_CHECK_CONCURRENCY: int
+    FACT_CHECK_TIMEOUT: float

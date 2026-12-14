@@ -1,3 +1,5 @@
+> **本仓库是基于 [assafelovic/gpt-researcher](https://github.com/assafelovic/gpt-researcher)（Apache-2.0）的二次开发版本**：新增持久化异步任务引擎（SQLite/可切 MySQL、取消/重试/预算熔断/断线续传/重启恢复）、引用校验 Agent（LLM-as-judge，claim 级 verdict）、以及 Tauri 2 + Vue 3 桌面客户端。详见 [UPGRADES.zh-CN.md](UPGRADES.zh-CN.md)。
+
 <div align="center" id="top">
 
 <img src="https://raw.githubusercontent.com/assafelovic/gpt-researcher/main/docs/static/img/gptr-logo-tile.png" alt="GPT Researcher logo" width="80">

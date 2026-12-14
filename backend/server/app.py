@@ -1,5 +1,6 @@
 import json
 import os
+import asyncio
 from typing import Dict, List, Any
 import time
 import logging
@@ -35,9 +36,13 @@ from utils import write_md_to_word, write_md_to_pdf
 from gpt_researcher.utils.enum import Tone
 from chat.chat import ChatAgentWithMemory
 
+from server.db import TERMINAL_TASK_STATUSES, default_db
 from server.report_store import ReportStore
+from server.research_runner import run_research_task
+from server.task_manager import TaskManager
+from server.task_store import TaskStore
 
-# MongoDB services removed - no database persistence needed
+# MongoDB services removed - database persistence lives in db.py (SQLAlchemy)
 
 # Setup logging
 logger = logging.getLogger(__name__)
@@ -89,10 +94,13 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning(f"Frontend directory not found: {frontend_path}")
     
-    logger.info("GPT Researcher API ready - local mode (no database persistence)")
+    logger.info("GPT Researcher API ready - database persistence enabled")
+    await task_manager.start()
     yield
     # Shutdown
     logger.info("Research API shutting down")
+    await task_manager.stop()
+    await default_db.dispose()
 
 # App initialization
 app = FastAPI(lifespan=lifespan)
@@ -106,6 +114,14 @@ ALLOWED_ORIGINS = (
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "https://app.gptr.dev",
+        # Tauri desktop client webview origins (Linux/Windows use http://tauri.localhost,
+        # macOS uses tauri://localhost).
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+        # Vite dev server used by `npm run tauri dev`.
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
     ]
 )
 
@@ -133,7 +149,12 @@ app.mount("/site", StaticFiles(directory=frontend_dir), name="site")
 # WebSocket manager
 manager = WebSocketManager()
 
-report_store = ReportStore(Path(os.getenv('REPORT_STORE_PATH', os.path.join('data', 'reports.json'))))
+report_store = ReportStore(
+    legacy_json_path=os.getenv('REPORT_STORE_PATH', os.path.join('data', 'reports.json')),
+    database=default_db,
+)
+task_store = TaskStore(database=default_db)
+task_manager = TaskManager(run_research_task, store=task_store, report_store=report_store)
 
 # Constants
 DOC_PATH = os.getenv("DOC_PATH", "./my-docs")
@@ -475,4 +496,138 @@ async def chat(chat_request: ChatRequest):
     except Exception as e:
         logger.error(f"Error processing chat request: {str(e)}", exc_info=True)
         return {"error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Durable research tasks: REST + WebSocket (replay persisted events, then live)
+# ---------------------------------------------------------------------------
+
+
+class TaskRequest(BaseModel):
+    query: str | None = None
+    task: str | None = None  # accepted as an alias for query
+    report_type: str = "research_report"
+    report_source: str = "web"
+    tone: str = "Objective"
+    source_urls: List[str] = []
+    document_urls: List[str] = []
+    query_domains: List[str] = []
+    headers: dict | None = None
+    budget_usd: float | None = None
+    timeout_s: int | None = None
+    max_attempts: int = 1
+    fact_check: bool = True
+
+
+@app.post("/api/tasks", status_code=202)
+async def create_task(request: TaskRequest):
+    query = (request.query or request.task or "").strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="query is required")
+    task = await task_manager.submit(
+        query,
+        report_type=request.report_type,
+        report_source=request.report_source,
+        tone=request.tone,
+        config={
+            "source_urls": request.source_urls or [],
+            "document_urls": request.document_urls or [],
+            "query_domains": request.query_domains or [],
+            "headers": request.headers or {},
+            "fact_check": request.fact_check,
+        },
+        budget_usd=request.budget_usd,
+        timeout_s=request.timeout_s,
+        max_attempts=request.max_attempts,
+    )
+    return {"task": task}
+
+
+@app.get("/api/tasks")
+async def list_tasks(status: str | None = None, limit: int = 50):
+    tasks = await task_manager.list_tasks(status=status, limit=min(max(limit, 1), 500))
+    return {"tasks": tasks}
+
+
+@app.get("/api/tasks/{task_id}")
+async def get_task(task_id: str):
+    task = await task_manager.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {"task": task}
+
+
+@app.get("/api/tasks/{task_id}/events")
+async def get_task_events(task_id: str, after_seq: int = 0, limit: int = 1000):
+    task = await task_manager.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    events = await task_manager.events(task_id, after_seq=after_seq, limit=min(max(limit, 1), 2000))
+    return {"task": task, "events": events}
+
+
+@app.post("/api/tasks/{task_id}/cancel")
+async def cancel_task(task_id: str):
+    task = await task_manager.cancel(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {"task": task}
+
+
+@app.post("/api/tasks/{task_id}/retry")
+async def retry_task(task_id: str):
+    try:
+        task = await task_manager.retry(task_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Task not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"task": task}
+
+
+@app.websocket("/ws/tasks/{task_id}")
+async def task_events_websocket(websocket: WebSocket, task_id: str, after_seq: int = 0):
+    """Replay persisted events after ``after_seq``, then stream live events."""
+    origin = websocket.headers.get("origin")
+    if not is_ws_origin_allowed(origin, ALLOWED_ORIGINS):
+        logger.warning("Rejected task WebSocket from origin %r", origin)
+        await websocket.close(code=1008)
+        return
+    task = await task_manager.get(task_id)
+    if task is None:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    queue = task_manager.subscribe(task_id)
+    last_seq = after_seq
+    try:
+        task = await task_manager.get(task_id)
+        await websocket.send_json({"type": "task", "task": task})
+        for event in await task_manager.events(task_id, after_seq=after_seq, limit=2000):
+            await websocket.send_json({"type": "event", "event": event})
+            last_seq = max(last_seq, event["seq"])
+        if task is None or task["status"] in TERMINAL_TASK_STATUSES:
+            await websocket.close()
+            return
+
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=15)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "heartbeat", "seq": last_seq})
+                continue
+            if event["seq"] <= last_seq:
+                continue  # already sent during replay
+            last_seq = event["seq"]
+            await websocket.send_json({"type": "event", "event": event})
+            if event["type"] == "status" and event["payload"].get("status") in TERMINAL_TASK_STATUSES:
+                await websocket.close()
+                return
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.info("Task WebSocket ended for %s: %s", task_id, exc)
+    finally:
+        task_manager.unsubscribe(task_id, queue)
 

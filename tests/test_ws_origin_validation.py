@@ -81,3 +81,12 @@ def test_ws_endpoint_accepts_local_and_non_browser_clients(monkeypatch, tmp_path
         with client.websocket_connect("/ws", headers=headers) as ws:
             ws.send_text("ping")
             assert ws.receive_text() == "pong"
+
+
+def test_app_cors_defaults_include_tauri_desktop_origins():
+    assert "http://tauri.localhost" in app_module.ALLOWED_ORIGINS
+    assert "tauri://localhost" in app_module.ALLOWED_ORIGINS
+    assert "http://localhost:1420" in app_module.ALLOWED_ORIGINS
+    assert is_ws_origin_allowed("http://tauri.localhost", app_module.ALLOWED_ORIGINS)
+    assert is_ws_origin_allowed("tauri://localhost", app_module.ALLOWED_ORIGINS)
+    assert not is_ws_origin_allowed("tauri://localhost", ["https://app.gptr.dev"])

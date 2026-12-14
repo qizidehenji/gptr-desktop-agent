@@ -64,6 +64,8 @@ langchain-mcp-adapters>=0.1.0
 
 # Data Handling
 sqlalchemy>=2.0.28
+aiosqlite>=0.20.0
+greenlet>=3.0.0
 python-multipart>=0.0.6
 json-repair>=0.29.8
 json5>=0.9.25

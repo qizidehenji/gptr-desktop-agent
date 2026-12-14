@@ -56,6 +56,12 @@ def is_ws_origin_allowed(origin: Optional[str], cors_origins: Iterable[str] = ()
     """Decide whether a WebSocket handshake with this ``Origin`` header may proceed."""
     if origin is None:
         return True  # non-browser client
+    # Tauri's macOS custom-protocol origin has no http(s) scheme; allow it only
+    # when it was explicitly listed in the CORS origins of the app.
+    if isinstance(origin, str) and origin.strip().lower() == "tauri://localhost":
+        configured_raw = os.getenv("ALLOWED_WS_ORIGINS", "").strip()
+        entries_raw = [e.strip().lower() for e in configured_raw.split(",")] if configured_raw else [str(e).strip().lower() for e in cors_origins]
+        return "*" in entries_raw or "tauri://localhost" in entries_raw
 
     configured = os.getenv("ALLOWED_WS_ORIGINS", "").strip()
     entries = [e.strip() for e in configured.split(",")] if configured else [str(e).strip() for e in cors_origins]

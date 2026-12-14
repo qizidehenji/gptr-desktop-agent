@@ -56,4 +56,9 @@ DEFAULT_CONFIG: BaseConfig = {
     "IMAGE_GENERATION_ENABLED": False,  # Master switch for inline image generation
     "IMAGE_GENERATION_STYLE": "dark",  # Image style: "dark" (matches app theme), "light", or "auto"
     "IMAGE_GENERATION_PROVIDER": "google",  # Image provider: "google" or "modelslab"
+    # Citation verification (fact-check): LLM-as-judge pass over cited sentences
+    "FACT_CHECK": False,  # opt-in; tasks API enables it per request by default
+    "FACT_CHECK_MAX_CLAIMS": 25,
+    "FACT_CHECK_CONCURRENCY": 3,
+    "FACT_CHECK_TIMEOUT": 90.0,
 }
